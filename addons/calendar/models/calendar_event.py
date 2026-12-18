@@ -391,6 +391,21 @@ class Meeting(models.Model):
                     'stop': fields.Datetime.from_string(event.stop_date).replace(hour=18),
                 })
 
+    @api.onchange('start')
+    def _onchange_start_recurrence_weekday(self):
+        """ The weekday of a weekly recurrence not saved yet is computed when "Recurrent" is ticked, and the event
+            itself must be its first occurrence: when it repeats on a single weekday, move it to the weekday of the
+            new start, as `_get_updated_recurrence_values` does when the events of a recurrence are moved.
+        """
+        weekday_fields = [weekday_to_field(weekday) for weekday in range(7)]
+        for event in self:
+            if not event.start or not event.recurrency or event.recurrence_id or event.rrule_type != 'weekly':
+                continue
+            weekdays = [field_name for field_name in weekday_fields if event[field_name]]
+            start_weekday = weekday_to_field(event._get_start_date().weekday())
+            if len(weekdays) == 1 and weekdays[0] != start_weekday:
+                event.update({weekdays[0]: False, start_weekday: True})
+
     def _inverse_dates(self):
         """ This method is used to set the start and stop values of all day events.
             The calendar view needs date_start and date_stop values to display correctly the allday events across

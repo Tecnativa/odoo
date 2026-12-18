@@ -407,6 +407,42 @@ class TestCreateRecurrentEvents(TestRecurrentEvents):
         self.assertEqual(len(updated_events), 2, "It should have 2 events in the recurrence")
         self.assertTrue(updated_events[1].recurrency, "It should have recurrency in the updated events")
 
+    def test_new_weekly_weekday_follows_start(self):
+        """ Moving the start of a new event after ticking "Recurrent" moves its weekly weekday to the new start. """
+        self.env.user.tz = 'Europe/Brussels'
+        Event = self.env['calendar.event']
+        # The weekdays are in the form only through the calendar_week_days widget, which the Form test helper does
+        # not read: call onchange() as the web client does, with every recurrent field.
+        fields_spec = {
+            field_name: {}
+            for field_name in ['name', 'start', 'stop', 'allday', 'duration', 'recurrency', 'rrule_type_ui',
+                               'recurrence_id', *Event._get_recurrent_fields()]
+        }
+
+        def onchange(values, field_name, value):
+            values[field_name] = value
+            values.update(Event.onchange(values, [field_name], fields_spec)['value'])
+
+        values = Event.onchange({}, [], fields_spec)['value']
+        values['name'] = 'Recurrent Event'
+        onchange(values, 'start', '2026-01-02 09:00:00')  # Friday
+        onchange(values, 'recurrency', True)
+        self.assertTrue(values['fri'])
+        onchange(values, 'count', 3)
+        onchange(values, 'start', '2026-01-05 09:00:00')  # Monday
+        weekdays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+        self.assertEqual([day for day in weekdays if values[day]], ['mon'])
+
+        event = Event.create({field_name: value for field_name, value in values.items() if field_name != 'id'})
+        recurrence = event.recurrence_id
+        self.assertEqual([day for day in weekdays if recurrence[day]], ['mon'])
+        self.assertEqual(recurrence.base_event_id, event)
+        self.assertEventDates(recurrence.calendar_event_ids, [
+            (datetime(2026, 1, 5, 9, 0), datetime(2026, 1, 5, 10, 0)),
+            (datetime(2026, 1, 12, 9, 0), datetime(2026, 1, 12, 10, 0)),
+            (datetime(2026, 1, 19, 9, 0), datetime(2026, 1, 19, 10, 0)),
+        ])
+
 class TestUpdateRecurrentEvents(TestRecurrentEvents):
 
     @classmethod
