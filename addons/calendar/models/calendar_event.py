@@ -736,6 +736,7 @@ class Meeting(models.Model):
 
         recurrence_values = {field: values.pop(field) for field in self._get_recurrent_fields() if field in values}
         future_edge_case = recurrence_update_setting == 'future_events' and self == self.recurrence_id.base_event_id
+        end_update = False
         if update_recurrence:
             if break_recurrence:
                 # Update this event
@@ -744,7 +745,20 @@ class Meeting(models.Model):
                 time_values = {field: values.pop(field) for field in time_fields if field in values}
                 if 'access_token' in values:
                     values.pop('access_token')  # prevents copying access_token to other events in recurrency
-                if recurrence_update_setting == 'all_events' or future_edge_case:
+                end_update = self._is_recurrence_end_update(values, time_values, recurrence_values)
+                if end_update:
+                    # Only the end of the recurrence changes: keep its events
+                    recurrence = self.recurrence_id
+                    if recurrence_update_setting == 'future_events' and not future_edge_case:
+                        # The same rule from this event on, with the following events
+                        recurrence = recurrence._split_from(self)
+                        sync_values = {**self._get_remove_sync_id_values(), **self._get_update_future_events_values()}
+                        if sync_values:
+                            recurrence.calendar_event_ids.write(sync_values)
+                    recurrence._update_end(recurrence_values)
+                    if values:
+                        recurrence._write_events(values)
+                elif recurrence_update_setting == 'all_events' or future_edge_case:
                     # Update all events: we create a new reccurrence and dismiss the existing events
                     self._rewrite_recurrence(values, time_values, recurrence_values)
                 else:
@@ -756,7 +770,7 @@ class Meeting(models.Model):
             self._sync_activities(fields=values.keys())
 
         # We reapply recurrence for future events and when we add a rrule and 'recurrency' == True on the event
-        if recurrence_update_setting not in ['self_only', 'all_events'] and not future_edge_case and not break_recurrence:
+        if recurrence_update_setting not in ['self_only', 'all_events'] and not future_edge_case and not break_recurrence and not end_update:
             detached_events |= self._apply_recurrence_values(recurrence_values, future=recurrence_update_setting == 'future_events')
 
         (detached_events & self).active = False
@@ -1304,6 +1318,16 @@ class Meeting(models.Model):
     def _check_values_to_sync(self, values):
         """ Method to be overriden: return candidate values to be synced within rewrite_recurrence function scope. """
         return False
+
+    def _is_recurrence_end_update(self, values, time_values, recurrence_values):
+        """ Return True if only the end of the recurrence changes (its date, its number of occurrences
+        or how it ends), so its events can be kept instead of recreating them. """
+        return bool(
+            recurrence_values
+            and set(recurrence_values) <= {'until', 'count', 'end_type'}
+            and not time_values
+            and not self._check_values_to_sync(values),
+        )
 
     @api.model
     def _get_update_future_events_values(self):

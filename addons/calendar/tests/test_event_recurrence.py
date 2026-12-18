@@ -594,6 +594,33 @@ class TestUpdateRecurrentEvents(TestRecurrentEvents):
         self.assertTrue(event.recurrence_id.tue)
         self.assertTrue(event.recurrence_id.fri)
 
+    def test_update_end_keeps_events(self):
+        """ Changing only the end of the recurrence keeps its events and what was changed on each of them. """
+        partner = self.env['res.partner'].create({'name': 'Guest', 'email': 'guest@example.com'})
+        event = self.events[1]
+        event.write({
+            'recurrence_update': 'self_only',
+            'description': '<p>Agenda</p>',
+            'partner_ids': [(4, partner.id)],
+        })
+        event.attendee_ids.do_decline()
+        # Extended from the first event
+        self.events[0].write({'recurrence_update': 'all_events', 'count': 5})
+        events = self.recurrence.calendar_event_ids.sorted('start')
+        self.assertEqual(events[:3], self.events, "The events should have been kept")
+        self.assertEventDates(events[3:], [
+            (datetime(2019, 11, 12, 1, 0), datetime(2019, 11, 14, 18, 0)),
+            (datetime(2019, 11, 19, 1, 0), datetime(2019, 11, 21, 18, 0)),
+        ])
+        # Shortened from the second one, which starts the following recurrence
+        event.write({'recurrence_update': 'future_events', 'count': 1})
+        self.assertEqual(self.recurrence.calendar_event_ids, self.events[0])
+        self.assertEqual(event.recurrence_id.calendar_event_ids, event)
+        self.assertEqual(event.recurrence_id.count, 1)
+        self.assertFalse(any((events - self.events[:2]).mapped('active')))
+        self.assertEqual(event.description, '<p>Agenda</p>')
+        self.assertEqual(event.attendee_ids.state, 'declined')
+
     def test_update_name_future(self):
         # update regular event (not the base event)
         old_events = self.events[1:]
@@ -711,18 +738,15 @@ class TestUpdateRecurrentEvents(TestRecurrentEvents):
         ])
 
     def test_update_name_all(self):
-        old_recurrence = self.events[0].recurrence_id
-        old_events = old_recurrence.calendar_event_ids - self.events[0]
         self.events[0].write({
             'name': 'New name',
             'recurrence_update': 'all_events',
             'count': '5'
         })
-        new_recurrence = self.env['calendar.recurrence'].search([('id', '>', old_recurrence.id)])
-        self.assertFalse(old_recurrence.exists())
-        self.assertEqual(new_recurrence.count, 5)
-        self.assertFalse(any(old_event.active for old_event in old_events))
-        for event in new_recurrence.calendar_event_ids:
+        self.assertEqual(self.recurrence.count, 5)
+        self.assertEqual(len(self.recurrence.calendar_event_ids), 5)
+        self.assertTrue(self.events <= self.recurrence.calendar_event_ids, "The events should have been kept")
+        for event in self.recurrence.calendar_event_ids:
             self.assertEqual(event.name, 'New name')
 
     def test_archive_recurrence_all(self):

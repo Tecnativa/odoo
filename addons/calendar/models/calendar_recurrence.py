@@ -366,6 +366,39 @@ class RecurrenceRule(models.Model):
         })
         return detached_events
 
+    def _update_end(self, values):
+        """Change how the recurrence ends (until, count or end_type) keeping its events.
+        The events after the new end are detached and archived, and the missing ones up
+        to the new end are created. Recreating every event of the recurrence instead
+        would lose what was changed on each of them: description, time, attendees'
+        answers, messages...
+        """
+        self.ensure_one()
+        base_event = self.base_event_id or self._get_first_event(include_outliers=False)
+        duration = base_event.stop - base_event.start
+        old_ranges = self._range_calculation(base_event, duration)
+        self.write(values)
+        new_ranges = self._range_calculation(base_event, duration)
+        removed_ranges = old_ranges - new_ranges
+        if removed_ranges:
+            events = self._get_events_from(min(start for start, _stop in removed_ranges))
+            self._detach_events(events).write(self.env['calendar.event']._get_archive_values())
+            if not self.calendar_event_ids:
+                self.with_context(archive_on_error=True).unlink()
+                return
+        added_ranges = new_ranges - old_ranges
+        if added_ranges:
+            [base_values] = base_event.copy_data()
+            context = {
+                **clean_context(self.env.context),
+                'no_mail_to_attendees': True,
+                'mail_create_nolog': True,
+            }
+            self.env['calendar.event'].with_context(context).create([
+                dict(base_values, start=start, stop=stop, recurrence_id=self.id, follow_recurrence=True)
+                for start, stop in sorted(added_ranges)
+            ])
+
     @api.model
     def _detach_events(self, events):
         events.with_context(dont_notify=True).write({
